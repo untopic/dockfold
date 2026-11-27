@@ -86,19 +86,22 @@ final class Store: ObservableObject {
 
     func deleteGroup(_ id: UUID) { groups.removeAll { $0.id == id } }
 
-    /// Mueve apps (de otro nivel o desde el Finder) al nivel principal (nil) o a un grupo.
-    func move(_ urls: [URL], to g: UUID?, at index: Int? = nil) {
+    /// Mueve apps (de otro nivel, del mismo o desde el Finder) al nivel principal (nil)
+    /// o a un grupo. Se insertan antes de `before` (ruta de una app) o al final.
+    func move(_ urls: [URL], to g: UUID?, before: String? = nil) {
         let paths = urls.filter { $0.pathExtension == "app" && $0.path != Bundle.main.bundlePath }.map(\.path)
-        guard !paths.isEmpty else { return }
+        guard !paths.isEmpty, before.map({ !paths.contains($0) }) ?? true else { return }
         var root = apps.map(\.path).filter { !paths.contains($0) }
         var gs = groups
         for i in gs.indices { gs[i].paths.removeAll { paths.contains($0) } }
+        func insert(into list: inout [String]) {
+            let at = before.flatMap { b in list.firstIndex(of: b) } ?? list.count
+            list.insert(contentsOf: paths, at: at)
+        }
         if let g, let gi = gs.firstIndex(where: { $0.id == g }) {
-            let at = min(index ?? gs[gi].paths.count, gs[gi].paths.count)
-            gs[gi].paths.insert(contentsOf: paths, at: at)
+            insert(into: &gs[gi].paths)
         } else {
-            let at = min(index ?? root.count, root.count)
-            root.insert(contentsOf: paths, at: at)
+            insert(into: &root)
         }
         apps = root.map(AppItem.init(path:))
         groups = gs
@@ -251,9 +254,6 @@ struct StackCell: View {
             VStack(spacing: 6) {
                 icon
                     .frame(width: 56, height: 56)
-                    .shadow(color: .black.opacity(hover ? 0.22 : 0), radius: 6, y: 3)
-                    .scaleEffect(hover ? 1.12 : 1)
-                    .offset(y: hover ? -2 : 0)
                 Text(name)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(UI.foreground)
@@ -262,13 +262,12 @@ struct StackCell: View {
                     .padding(.horizontal, 4)
             }
             .frame(width: StackPanelView.cellW, height: StackPanelView.cellH)
-            .background(RoundedRectangle(cornerRadius: 12).fill(hover ? UI.muted : .clear))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(hover ? UI.mutedFg.opacity(0.35) : .clear, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 12).fill(UI.muted.opacity(hover ? 1 : 0)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .animation(.spring(response: 0.22, dampingFraction: 0.7), value: hover)
+        .animation(.easeOut(duration: 0.2), value: hover)
     }
 
     private var name: String {
@@ -619,6 +618,32 @@ struct AppRow: View {
     }
 }
 
+/// Fila de app que se puede arrastrar; al soltar otra app encima, se inserta antes de esta.
+struct DraggableAppRow: View {
+    let app: AppItem
+    let group: UUID?
+    let store: Store
+    @State private var targeted = false
+
+    var body: some View {
+        AppRow(app: app) {
+            store.setApps(store.apps(in: group).filter { $0.id != app.id }, in: group)
+        }
+        .onDrag { NSItemProvider(object: app.url as NSURL) }
+        .overlay(alignment: .top) {
+            Capsule().fill(UI.primary)
+                .frame(height: 2)
+                .padding(.horizontal, 8)
+                .offset(y: -1)
+                .opacity(targeted ? 1 : 0)
+        }
+        .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
+            loadFileURLs(providers) { store.move($0, to: group, before: app.path) }
+            return true
+        }
+    }
+}
+
 /// Cabecera de un grupo dentro del panel de Apps (se despliega para ver sus apps).
 struct GroupHeaderRow: View {
     let group: StackGroup
@@ -684,12 +709,6 @@ struct EditorView: View {
     @State private var expanded = Set<UUID>()
     @FocusState private var focusedGroup: UUID?
 
-    private func row<V: View>(_ v: V) -> some View {
-        v.listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Settings")
@@ -724,62 +743,48 @@ struct EditorView: View {
                         )
                         .padding(12)
                     } else {
-                        List {
-                            ForEach(store.apps) { a in
-                                row(AppRow(app: a) {
-                                    store.setApps(store.apps.filter { $0.id != a.id }, in: nil)
-                                })
-                                .itemProvider { NSItemProvider(object: a.url as NSURL) }
-                            }
-                            .onMove { store.apps.move(fromOffsets: $0, toOffset: $1) }
-                            .onInsert(of: [.fileURL]) { idx, providers in
-                                loadFileURLs(providers) { store.move($0, to: nil, at: idx) }
-                            }
+                        ScrollView {
+                            VStack(spacing: 2) {
+                                ForEach(store.apps) { a in
+                                    DraggableAppRow(app: a, group: nil, store: store)
+                                }
 
-                            ForEach(store.groups) { g in
-                                // Divisor encima de cada grupo
-                                row(Rectangle().fill(UI.border).frame(height: 1)
-                                        .padding(.horizontal, 12).padding(.vertical, 4))
-                                row(GroupHeaderRow(
-                                    group: g,
-                                    expanded: expanded.contains(g.id),
-                                    nameFocus: $focusedGroup,
-                                    onToggle: { toggle(g.id) },
-                                    onRename: { store.rename(g.id, to: $0) },
-                                    onAdd: { addApps(to: g.id) },
-                                    onDelete: { deleteGroup(g.id) },
-                                    onDropApps: { urls in
-                                        store.move(urls, to: g.id)
-                                        expanded.insert(g.id)
-                                    }))
-                                if expanded.contains(g.id) {
-                                    if g.apps.isEmpty {
-                                        row(Text("No apps in this group")
+                                ForEach(store.groups) { g in
+                                    GroupHeaderRow(
+                                        group: g,
+                                        expanded: expanded.contains(g.id),
+                                        nameFocus: $focusedGroup,
+                                        onToggle: { toggle(g.id) },
+                                        onRename: { store.rename(g.id, to: $0) },
+                                        onAdd: { addApps(to: g.id) },
+                                        onDelete: { deleteGroup(g.id) },
+                                        onDropApps: { urls in
+                                            store.move(urls, to: g.id)
+                                            expanded.insert(g.id)
+                                        })
+                                    if expanded.contains(g.id) {
+                                        if g.apps.isEmpty {
+                                            Text("Drop apps here")
                                                 .font(.system(size: 12))
                                                 .foregroundStyle(UI.mutedFg)
-                                                .padding(.leading, 66).padding(.vertical, 6))
-                                    }
-                                    ForEach(g.apps) { a in
-                                        row(AppRow(app: a) {
-                                            store.setApps(g.apps.filter { $0.id != a.id }, in: g.id)
-                                        }.padding(.leading, 24))
-                                        .itemProvider { NSItemProvider(object: a.url as NSURL) }
-                                    }
-                                    .onMove { from, to in
-                                        var list = g.apps
-                                        list.move(fromOffsets: from, toOffset: to)
-                                        store.setApps(list, in: g.id)
-                                    }
-                                    .onInsert(of: [.fileURL]) { idx, providers in
-                                        loadFileURLs(providers) { store.move($0, to: g.id, at: idx) }
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .padding(.leading, 66).padding(.vertical, 10)
+                                                .contentShape(Rectangle())
+                                                .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                                                    loadFileURLs(providers) { store.move($0, to: g.id) }
+                                                    return true
+                                                }
+                                        }
+                                        ForEach(g.apps) { a in
+                                            DraggableAppRow(app: a, group: g.id, store: store)
+                                                .padding(.leading, 24)
+                                        }
                                     }
                                 }
                             }
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 6)
                         }
-                        .listStyle(.plain)
-                        .scrollContentBackground(.hidden)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 6)
                     }
                 }
                 .frame(minHeight: 320)
@@ -789,12 +794,9 @@ struct EditorView: View {
                 RoundedRectangle(cornerRadius: UI.radius)
                     .stroke(dropTarget ? UI.primary : UI.border, lineWidth: dropTarget ? 2 : 1)
             )
+            // Soltar en un hueco libre del panel: la app pasa (o se añade) al nivel principal
             .onDrop(of: [.fileURL], isTargeted: $dropTarget) { providers in
-                for p in providers {
-                    _ = p.loadObject(ofClass: URL.self) { url, _ in
-                        if let url { DispatchQueue.main.async { store.add([url]) } }
-                    }
-                }
+                loadFileURLs(providers) { store.move($0, to: nil) }
                 return true
             }
 
