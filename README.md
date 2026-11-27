@@ -1,6 +1,10 @@
-# Dockfold
+<p align="center">
+  <img src="docs/icon.png" alt="Dockfold icon" width="128" height="128">
+</p>
 
-Group several apps under a single icon in the macOS Dock.
+<h1 align="center">Dockfold</h1>
+
+<p align="center">Group several apps under a single icon in the macOS Dock.</p>
 
 Click the Dockfold icon and a panel opens above it with your apps in a grid. Organise them into groups, open one app or all of them at once, and keep your Dock tidy.
 
@@ -80,7 +84,7 @@ The version number is set at the top of `build.sh` (`VERSION` and `BUILD`).
 | `main.swift` | The whole app (AppKit + SwiftUI) |
 | `build.sh` | Compiles the app and assembles the `.app` bundle |
 | `package.sh` | Builds a universal app and packages the DMG, ZIP and checksums into `dist/` |
-| `docs/` | Screenshots used in this README |
+| `docs/` | App icon and screenshots used in this README |
 
 ## License
 
