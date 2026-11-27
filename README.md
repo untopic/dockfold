@@ -4,6 +4,13 @@ Group several apps under a single icon in the macOS Dock.
 
 Click the Dockfold icon and a panel opens above it with your apps in a grid. Organise them into groups, open one app or all of them at once, and keep your Dock tidy.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/panel-dark.png">
+    <img src="docs/panel-light.png" alt="The Dockfold panel with apps in a grid and groups listed below" width="578">
+  </picture>
+</p>
+
 ## Features
 
 - **One Dock icon, many apps.** A panel with your apps' icons and names opens right above the Dock icon.
@@ -22,7 +29,7 @@ Click the Dockfold icon and a panel opens above it with your apps in a grid. Org
 
 ## Install
 
-1. Download `Dockfold-<version>.dmg` (or the `.zip`) from the [Releases](../../releases) page.
+1. Download [**Dockfold.dmg**](../../releases/latest/download/Dockfold.dmg) (or [Dockfold.zip](../../releases/latest/download/Dockfold.zip)) from the latest [release](../../releases/latest).
 2. Open the DMG and drag **Dockfold** onto **Applications**.
 3. Open Dockfold. The first time, Settings opens so you can add your apps.
 4. Drag Dockfold from Applications to your Dock (or right-click its Dock icon → **Options → Keep in Dock**).
@@ -51,13 +58,17 @@ xattr -dr com.apple.quarantine /Applications/Dockfold.app
   - Drag apps to reorder them or move them into a group.
 - Press **Esc** or click anywhere else to close the panel.
 
+<p align="center">
+  <img src="docs/settings.png" alt="Dockfold Settings with apps and an expanded group" width="596">
+</p>
+
 ## Build from source
 
 Requires the Xcode Command Line Tools (`xcode-select --install`). No Xcode project is needed.
 
 ```bash
 ./build.sh          # builds build/Dockfold.app for this Mac
-./package.sh        # builds a universal app and creates dist/Dockfold-<version>.dmg and .zip
+./package.sh        # builds a universal app and creates dist/Dockfold.dmg and dist/Dockfold.zip
 ```
 
 The version number is set at the top of `build.sh` (`VERSION` and `BUILD`).
@@ -69,6 +80,7 @@ The version number is set at the top of `build.sh` (`VERSION` and `BUILD`).
 | `main.swift` | The whole app (AppKit + SwiftUI) |
 | `build.sh` | Compiles the app and assembles the `.app` bundle |
 | `package.sh` | Builds a universal app and packages the DMG, ZIP and checksums into `dist/` |
+| `docs/` | Screenshots used in this README |
 
 ## License
 
