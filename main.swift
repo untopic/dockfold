@@ -530,7 +530,7 @@ enum UI {
 
 /// Botón tipo shadcn: variantes default (negro), outline y ghost.
 struct ShadButtonStyle: ButtonStyle {
-    enum Variant { case primary, outline, ghost }
+    enum Variant { case primary, outline, ghost, destructive }
     var variant: Variant = .primary
     var iconOnly = false
     var compact = false
@@ -539,7 +539,7 @@ struct ShadButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: compact ? 12 : 13, weight: .medium))
-            .foregroundStyle(variant == .primary ? UI.primaryFg : UI.foreground)
+            .foregroundStyle(variant == .primary ? UI.primaryFg : variant == .destructive ? .white : UI.foreground)
             .padding(.horizontal, iconOnly ? 0 : (compact ? 10 : 14))
             .frame(width: iconOnly ? 30 : nil, height: iconOnly ? 30 : (compact ? 26 : 34))
             .background(
@@ -559,6 +559,7 @@ struct ShadButtonStyle: ButtonStyle {
         case .primary: return UI.primary.opacity(pressed ? 0.8 : hover ? 0.9 : 1)
         case .outline: return hover || pressed ? UI.muted : UI.background
         case .ghost:   return hover || pressed ? UI.muted : .clear
+        case .destructive: return UI.destructive.opacity(pressed ? 0.8 : hover ? 0.9 : 1)
         }
     }
 }
@@ -618,6 +619,53 @@ struct AppRow: View {
     }
 }
 
+/// Diálogo de confirmación (estilo shadcn AlertDialog) que se muestra sobre la ventana.
+struct ConfirmDialog: View {
+    let title: String
+    let message: String
+    let confirmTitle: String
+    let onCancel: () -> Void
+    let onConfirm: () -> Void
+    @State private var shown = false
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(shown ? 0.35 : 0)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onCancel)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(UI.foreground)
+                Text(message)
+                    .font(.system(size: 13))
+                    .foregroundStyle(UI.mutedFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Cancel", action: onCancel)
+                        .buttonStyle(ShadButtonStyle(variant: .outline))
+                        .keyboardShortcut(.cancelAction)
+                    Button(confirmTitle, action: onConfirm)
+                        .buttonStyle(ShadButtonStyle(variant: .destructive))
+                        .keyboardShortcut(.defaultAction)
+                }
+                .padding(.top, 12)
+            }
+            .padding(24)
+            .frame(width: 380)
+            .background(
+                RoundedRectangle(cornerRadius: UI.radius).fill(UI.background)
+                    .shadow(color: .black.opacity(0.18), radius: 24, y: 10)
+            )
+            .overlay(RoundedRectangle(cornerRadius: UI.radius).stroke(UI.border, lineWidth: 1))
+            .scaleEffect(shown ? 1 : 0.96)
+            .opacity(shown ? 1 : 0)
+        }
+        .onAppear { withAnimation(.easeOut(duration: 0.15)) { shown = true } }
+    }
+}
+
 /// Fila de app que se puede arrastrar; al soltar otra app encima, se inserta antes de esta.
 struct DraggableAppRow: View {
     let app: AppItem
@@ -668,11 +716,22 @@ struct GroupHeaderRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            // Al editar el nombre (p. ej. un grupo nuevo) se muestra como input de shadcn
+            let editing = nameFocus.wrappedValue == group.id
             TextField("Group name", text: Binding(get: { group.name }, set: onRename))
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(UI.foreground)
                 .focused(nameFocus, equals: group.id)
+                .onSubmit { nameFocus.wrappedValue = nil }
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .frame(maxWidth: editing ? 240 : .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 9).fill(editing ? UI.background : .clear))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(editing ? UI.mutedFg.opacity(0.6) : .clear, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 11).stroke(editing ? UI.input.opacity(0.9) : .clear, lineWidth: 3).padding(-2))
+                .padding(.leading, -10)
+                .animation(.easeOut(duration: 0.12), value: editing)
             Spacer(minLength: 8)
             Group {
                 Button(action: onAdd) {
@@ -707,6 +766,7 @@ struct EditorView: View {
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var dropTarget = false
     @State private var expanded = Set<UUID>()
+    @State private var pendingDelete: UUID?   // grupo pendiente de confirmar borrado
     @FocusState private var focusedGroup: UUID?
 
     var body: some View {
@@ -722,7 +782,12 @@ struct EditorView: View {
                     Spacer()
                     Button("New group") { newGroup() }
                         .buttonStyle(ShadButtonStyle(variant: .outline))
-                    Button("Add app") { addApps(to: nil) }
+                    Button { addApps(to: nil) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus").font(.system(size: 12, weight: .semibold))
+                            Text("Add app")
+                        }
+                    }
                         .buttonStyle(ShadButtonStyle(variant: .primary))
                 }
                 .padding(16)
@@ -827,6 +892,20 @@ struct EditorView: View {
         .padding(24)
         .frame(minWidth: 480, minHeight: 640)
         .background(UI.background)
+        .overlay {
+            if let id = pendingDelete {
+                ConfirmDialog(
+                    title: "Delete “\(store.group(id)?.name ?? "")”?",
+                    message: "The group and its list of apps will be removed. The apps themselves are not affected.",
+                    confirmTitle: "Delete",
+                    onCancel: { pendingDelete = nil },
+                    onConfirm: {
+                        pendingDelete = nil
+                        expanded.remove(id)
+                        store.deleteGroup(id)
+                    })
+            }
+        }
     }
 
     private func toggle(_ id: UUID) {
@@ -853,15 +932,7 @@ struct EditorView: View {
     }
 
     private func deleteGroup(_ id: UUID) {
-        let alert = NSAlert()
-        alert.messageText = "Delete “\(store.group(id)?.name ?? "")”?"
-        alert.informativeText = "The group and its list of apps will be removed. The apps themselves are not affected."
-        alert.addButton(withTitle: "Delete")
-        alert.addButton(withTitle: "Cancel")
-        alert.buttons.first?.hasDestructiveAction = true
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        expanded.remove(id)
-        store.deleteGroup(id)
+        pendingDelete = id
     }
 }
 
