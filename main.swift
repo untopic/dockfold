@@ -580,12 +580,14 @@ struct ShadButtonStyle: ButtonStyle {
             .foregroundStyle(variant == .primary ? UI.primaryFg : variant == .destructive ? .white : UI.foreground)
             .padding(.horizontal, iconOnly ? 0 : (compact ? 10 : 14))
             .frame(width: iconOnly ? 30 : nil, height: iconOnly ? 30 : (compact ? 26 : 34))
+            // El borde del outline es una cápsula rellena bajo otra 1 pt más pequeña
+            // (un stroke sobre Capsule deja marcas en los laterales al renderizar)
             .background(
-                RoundedRectangle(cornerRadius: compact ? 9 : 12).fill(fill(pressed: configuration.isPressed))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: compact ? 9 : 12)
-                    .stroke(variant == .outline ? UI.input : .clear, lineWidth: 1)
+                ZStack {
+                    if variant == .outline { Capsule().fill(UI.input) }
+                    Capsule().fill(fill(pressed: configuration.isPressed))
+                        .padding(variant == .outline ? 1 : 0)
+                }
             )
             .contentShape(Rectangle())
             .onHover { hover = $0 }
