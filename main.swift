@@ -233,6 +233,9 @@ enum FanRow: Hashable {
     case openAll
     case edit
     case back
+    case startEditing        // pulsación larga en un icono
+    case endEditing
+    case remove(AppItem)     // pulsar la x de un icono
 
     /// Apps y grupos se muestran grandes; las acciones, pequeñas.
     var isBig: Bool {
@@ -246,28 +249,55 @@ enum FanRow: Hashable {
 /// Celda del panel: icono + nombre.
 struct StackCell: View {
     let row: FanRow
+    var editing = false
     let onSelect: (FanRow) -> Void
     @State private var hover = false
 
+    private var app: AppItem? { if case .app(let a) = row { return a } else { return nil } }
+
     var body: some View {
-        Button { onSelect(row) } label: {
-            VStack(spacing: 6) {
-                icon
-                    .frame(width: 56, height: 56)
-                Text(name)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(UI.foreground)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 4)
-            }
-            .frame(width: StackPanelView.cellW, height: StackPanelView.cellH)
-            .background(RoundedRectangle(cornerRadius: 12).fill(UI.muted.opacity(hover ? 1 : 0)))
-            .contentShape(Rectangle())
+        VStack(spacing: 6) {
+            icon
+                .frame(width: 56, height: 56)
+                .overlay(alignment: .topLeading) {
+                    // x en un círculo negro para quitar la app de la lista
+                    if editing, let a = app {
+                        Button { onSelect(.remove(a)) } label: {
+                            ZStack {
+                                Circle().fill(Color.black)
+                                Circle().stroke(Color.white, lineWidth: 1.5)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: -8, y: -8)
+                        .transition(.scale.combined(with: .opacity))
+                        .help("Remove from Dockfold")
+                    }
+                }
+            Text(name)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(UI.foreground)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 4)
         }
-        .buttonStyle(.plain)
+        .frame(width: StackPanelView.cellW, height: StackPanelView.cellH)
+        .background(RoundedRectangle(cornerRadius: 12).fill(UI.muted.opacity(hover && !editing ? 1 : 0)))
+        .contentShape(Rectangle())
+        // Clic: abrir (o salir del modo edición). Mantener pulsado: modo edición.
+        .gesture(
+            LongPressGesture(minimumDuration: 0.5)
+                .onEnded { _ in if app != nil { onSelect(.startEditing) } }
+                .exclusively(before: TapGesture().onEnded { onSelect(editing ? .endEditing : row) })
+        )
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.2), value: hover)
+        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: editing)
     }
 
     private var name: String {
@@ -361,6 +391,7 @@ struct StackPanelView: View {
     let inGroup: Bool
     let edge: DockEdge
     var caretOffset: CGFloat = 0 // desplazamiento horizontal de la flecha respecto al centro
+    var editing = false          // modo edición: muestra la x en cada app
     let onSelect: (FanRow) -> Void
 
     static let cols = 4
@@ -424,7 +455,7 @@ struct StackPanelView: View {
                         LazyVGrid(columns: Array(repeating: GridItem(.fixed(Self.cellW), spacing: Self.gap),
                                                  count: Self.cols),
                                   alignment: .leading, spacing: Self.gap) {
-                            ForEach(apps, id: \.self) { StackCell(row: $0, onSelect: onSelect) }
+                            ForEach(apps, id: \.self) { StackCell(row: $0, editing: editing, onSelect: onSelect) }
                         }
                         .padding(Self.pad)
                     }
@@ -432,12 +463,19 @@ struct StackPanelView: View {
             }
             .frame(height: gridHeight)
 
-            // Open All como botón, justo debajo de los iconos
-            if appCount > 1 {
+            // Bajo los iconos: "Done" (en modo edición, a la izquierda) y "Open All" (a la derecha)
+            if appCount > 1 || editing {
                 HStack {
+                    if editing {
+                        Button("Done") { onSelect(.endEditing) }
+                            .buttonStyle(ShadButtonStyle(variant: .primary, compact: true))
+                            .transition(.opacity)
+                    }
                     Spacer()
-                    Button("Open All") { onSelect(.openAll) }
-                        .buttonStyle(ShadButtonStyle(variant: .outline, compact: true))
+                    if appCount > 1 {
+                        Button("Open All") { onSelect(.openAll) }
+                            .buttonStyle(ShadButtonStyle(variant: .outline, compact: true))
+                    }
                 }
                 .padding(.horizontal, Self.pad)
                 .padding(.bottom, Self.pad)
@@ -947,10 +985,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Grupo abierto en el abanico (nil = nivel principal) y punto donde se abrió.
     var currentGroup: UUID?
     var anchor: NSPoint?
+    /// Modo edición del panel (pulsación larga): muestra la x para quitar apps.
+    var editing = false
+    var panelEdge: DockEdge = .bottom
+    var caretOffset: CGFloat = 0
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
-        panel.onCancel = { [weak self] in self?.hideFan() }
+        // Esc: primero sale del modo edición; después cierra el panel
+        panel.onCancel = { [weak self] in
+            guard let self else { return }
+            if self.editing { self.setEditing(false) } else { self.hideFan() }
+        }
 
         if store.isEmpty {
             showEditor()
@@ -1050,7 +1096,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .back: showFan(group: nil)
         case .openAll: openAll(in: currentGroup)
         case .edit: hideFan(); showEditor()
+        case .startEditing: setEditing(true)
+        case .endEditing: setEditing(false)
+        case .remove(let a):
+            store.setApps(store.apps(in: currentGroup).filter { $0.id != a.id }, in: currentGroup)
+            if store.apps(in: currentGroup).isEmpty { editing = false }
+            refreshPanel()
         }
+    }
+
+    func makePanelView() -> StackPanelView {
+        StackPanelView(title: store.group(currentGroup)?.name ?? groupName,
+                       items: items(for: currentGroup),
+                       inGroup: currentGroup != nil,
+                       edge: panelEdge,
+                       caretOffset: caretOffset,
+                       editing: editing,
+                       onSelect: { [weak self] in self?.select($0) })
+    }
+
+    func setEditing(_ on: Bool) {
+        guard editing != on else { return }
+        editing = on
+        refreshPanel()
+    }
+
+    /// Actualiza el contenido del panel abierto sin volver a animar su aparición,
+    /// manteniendo su borde inferior (junto al Dock) en el mismo sitio.
+    func refreshPanel() {
+        guard panel.isVisible, let host = panel.contentView as? NSHostingView<StackPanelView> else { return }
+        host.rootView = makePanelView()
+        let size = host.fittingSize
+        var frame = panel.frame
+        switch panelEdge {
+        case .bottom: frame.origin.y = frame.minY
+        case .left, .right: frame.origin.y = frame.midY - size.height / 2
+        }
+        frame.size = size
+        host.frame = NSRect(origin: .zero, size: size)
+        panel.setFrame(frame, display: true)
     }
 
     func showFan(group: UUID? = nil) {
@@ -1061,16 +1145,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
                 ?? NSScreen.main else { return }
         let edge = currentDockEdge()
-
-        func makeView(caret: CGFloat) -> StackPanelView {
-            StackPanelView(title: store.group(currentGroup)?.name ?? groupName,
-                           items: items(for: currentGroup),
-                           inGroup: currentGroup != nil,
-                           edge: edge,
-                           caretOffset: caret,
-                           onSelect: { [weak self] in self?.select($0) })
-        }
-        let host = NSHostingView(rootView: makeView(caret: 0))
+        panelEdge = edge
+        editing = false
+        caretOffset = 0
+        let host = NSHostingView(rootView: makePanelView())
         let size = host.fittingSize
         host.frame = NSRect(origin: .zero, size: size)
 
@@ -1094,7 +1172,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Si el panel se ha desplazado para caber en pantalla, la flecha sigue apuntando al icono
         let maxCaret = StackPanelView.cardWidth / 2 - 24
-        host.rootView = makeView(caret: min(max(mouse.x - (origin.x + size.width / 2), -maxCaret), maxCaret))
+        caretOffset = min(max(mouse.x - (origin.x + size.width / 2), -maxCaret), maxCaret)
+        host.rootView = makePanelView()
 
         panel.appearance = nil   // sigue el tema del sistema (claro u oscuro)
         panel.contentView = host
@@ -1114,6 +1193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.contentView = nil
         currentGroup = nil
         anchor = nil
+        editing = false
         lastHide = Date()
         if let m = outsideMonitor { NSEvent.removeMonitor(m); outsideMonitor = nil }
     }
